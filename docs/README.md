@@ -28,6 +28,7 @@ verify* it — without writing the implementation for you.
 | 13 | [12-troubleshooting.md](12-troubleshooting.md) | Symptom → cause → fix for the failures you will actually hit |
 | 14 | [13-final-deliverables.md](13-final-deliverables.md) | Outlines for the required root `README.md`, `USER_DOC.md`, `DEV_DOC.md` |
 | 15 | [14-vagrant.md](14-vagrant.md) | Multi-architecture Vagrant VM on Fedora/Ubuntu (AMD64 + ARM64) |
+| 16 | [15-vagrant-virtualbox.md](15-vagrant-virtualbox.md) | Ubuntu + VirtualBox VM without sudo, stored on sgoinfre |
 
 ---
 

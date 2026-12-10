@@ -1,5 +1,15 @@
 .vagrant/
 .env
+#secrets/
+*.box
 .git
 .DS_Store
 inception_subject.md
+*.key
+*.pem
+node_modules/
+dist/
+build/
+coverage/
+data/
+

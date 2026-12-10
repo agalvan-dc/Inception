@@ -1,0 +1,354 @@
+# -*- mode: ruby -*-
+# vi: set ft=ruby :
+
+# =============================================================================
+# Inception — Ubuntu guest on VirtualBox (no sudo on the host)
+# =============================================================================
+# This file is an ADDITION to `Vagrantfile`. The original `Vagrantfile` stays
+# untouched and keeps using libvirt/KVM for native AMD64 and ARM64 hosts.
+#
+# Use this one when:
+#   - you are on a 42 Ubuntu machine (or any Ubuntu host) where you cannot use
+#     sudo,
+#   - VirtualBox and Vagrant are already installed,
+#   - your home directory is too small, so the box and the VM disk must live on
+#     the sgoinfre network share.
+#
+# It never calls sudo. VirtualBox host-only networks and per-user settings can
+# be configured as a normal user. Only the guest provisioning runs as root,
+# which is done by Vagrant inside the VM, not on the host.
+#
+# -----------------------------------------------------------------------------
+# Storage layout (all outside your quota)
+# -----------------------------------------------------------------------------
+# Default sgoinfre directory:  /sgoinfre/students/<user>
+# Default VM root:             /sgoinfre/students/<user>/inception-vm
+#   ├── vagrant.d/            VAGRANT_HOME (boxes, keys)
+#   ├── .vagrant/             VAGRANT_DOTFILE_PATH (machine state)
+#   └── VirtualBox VMs/       VirtualBox machine folder (the .vmdk disk)
+#
+# Override the location with INCEPTION_SGOINFRE or INCEPTION_VM_ROOT.
+# The box is NOT stored in ~/.vagrant.d: VAGRANT_HOME must be exported before
+# Vagrant starts. The Makefile does this for you (`make vm-up`), or use:
+#
+#   export VAGRANT_HOME=/sgoinfre/students/$USER/inception-vm/vagrant.d
+#   export VAGRANT_DOTFILE_PATH=/sgoinfre/students/$USER/inception-vm/.vagrant
+#   export VAGRANT_VAGRANTFILE=Vagrantfile.ubuntu
+#   vagrant up --provider=virtualbox
+#
+# -----------------------------------------------------------------------------
+# Usage (recommended: the Makefile)
+# -----------------------------------------------------------------------------
+#   make vm-up        # first boot + provisioning, everything in sgoinfre
+#   make ssh          # vagrant ssh
+#   make deploy       # vagrant up + `make` inside /vagrant
+#
+# Or directly:
+#   VAGRANT_VAGRANTFILE=Vagrantfile.ubuntu \
+#   VAGRANT_HOME=/sgoinfre/students/$USER/inception-vm/vagrant.d \
+#   VAGRANT_DOTFILE_PATH=/sgoinfre/students/$USER/inception-vm/.vagrant \
+#   vagrant up --provider=virtualbox
+#
+# -----------------------------------------------------------------------------
+# Environment variables
+# -----------------------------------------------------------------------------
+#   INCEPTION_LOGIN          42 login (default: agalvan-)
+#   INCEPTION_DOMAIN         Domain (default: <login>.42.fr)
+#   INCEPTION_VM_IP          Host-only IP (default: 192.168.56.10)
+#   INCEPTION_HOST_ONLY      Set to 0 to skip the host-only NIC (port forward only)
+#   INCEPTION_VM_MEMORY      RAM in MB (default: 4096)
+#   INCEPTION_VM_CPUS        vCPUs (default: 2)
+#   INCEPTION_DISK_GB        Primary disk size in GB (default: 64, box size)
+#   INCEPTION_UBUNTU_BOX     Box (default: bento/ubuntu-22.04)
+#   INCEPTION_UBUNTU_BOX_VERSION  Box version (default: 202510.26.0)
+#   INCEPTION_VM_ROOT        VM storage root on sgoinfre
+#   INCEPTION_SGOINFRE       Base sgoinfre directory (default: /sgoinfre/students/<user>)
+#   INCEPTION_HTTPS_PORT     Host port forwarded to guest 443 (default: 8443)
+#
+# -----------------------------------------------------------------------------
+# Reaching the site from the host
+# -----------------------------------------------------------------------------
+# The guest gets a host-only address (INCEPTION_VM_IP). Adding `<ip> <domain>`
+# to /etc/hosts needs root, which you may not have on the 42 machine. Use one of:
+#   - https://<INCEPTION_VM_IP>/                (accept the certificate warning)
+#   - https://127.0.0.1:8443/                   (port forwarding, also works)
+#   - chromium --host-resolver-rules="MAP <domain> <ip>"   (no root needed)
+# =============================================================================
+
+require "etc"
+require "fileutils"
+
+# -----------------------------------------------------------------------------
+# Configuration
+# -----------------------------------------------------------------------------
+LOGIN   = ENV.fetch("INCEPTION_LOGIN", "agalvan-").strip
+DOMAIN  = ENV.fetch("INCEPTION_DOMAIN", "#{LOGIN}.42.fr").strip
+VM_IP   = ENV.fetch("INCEPTION_VM_IP", "192.168.56.10").strip
+MEMORY  = ENV.fetch("INCEPTION_VM_MEMORY", "4096").to_i
+CPUS    = ENV.fetch("INCEPTION_VM_CPUS", "2").to_i
+DISK_GB = ENV.fetch("INCEPTION_DISK_GB", "64").to_i
+HTTPS_PORT = ENV.fetch("INCEPTION_HTTPS_PORT", "8443").to_i
+HOST_ONLY  = ENV.fetch("INCEPTION_HOST_ONLY", "1") != "0"
+
+BOX         = ENV.fetch("INCEPTION_UBUNTU_BOX", "bento/ubuntu-22.04").strip
+BOX_VERSION = ENV.fetch("INCEPTION_UBUNTU_BOX_VERSION", "202510.26.0").strip
+
+SGOINFRE_USER = ENV["USER"] || ENV["LOGNAME"] || Etc.getlogin || "user"
+SGOINFRE      = ENV.fetch("INCEPTION_SGOINFRE", "/sgoinfre/students/#{SGOINFRE_USER}").strip
+VM_ROOT       = ENV.fetch("INCEPTION_VM_ROOT", File.join(SGOINFRE, "inception-vm")).strip
+VAGRANT_HOME  = File.join(VM_ROOT, "vagrant.d")
+MACHINE_FOLDER = File.join(VM_ROOT, "VirtualBox VMs")
+
+unless LOGIN.match?(/\A[a-z0-9][a-z0-9_-]*\z/i)
+  raise "INCEPTION_LOGIN must contain only letters, digits, '-' and '_' (got #{LOGIN.inspect})"
+end
+raise "INCEPTION_VM_MEMORY must be a positive integer" unless MEMORY.positive?
+raise "INCEPTION_VM_CPUS must be a positive integer" unless CPUS.positive?
+raise "INCEPTION_DISK_GB must be a positive integer" unless DISK_GB.positive?
+raise "INCEPTION_HTTPS_PORT must be a positive integer" unless HTTPS_PORT.positive?
+
+# VirtualBox stores machines in its default folder unless we change it. Changing
+# it is a per-user setting (no root) and existing VMs keep their absolute paths.
+# Doing it here makes a plain `vagrant up` safe even without the Makefile.
+def find_executable(name)
+  ENV.fetch("PATH", "").split(File::PATH_SEPARATOR).any? do |dir|
+    path = File.join(dir, name)
+    File.file?(path) && File.executable?(path)
+  end
+end
+
+if find_executable("VBoxManage")
+  FileUtils.mkdir_p(MACHINE_FOLDER)
+  ok = system("VBoxManage", "setproperty", "machinefolder", MACHINE_FOLDER,
+              out: File::NULL, err: File::NULL)
+  unless ok
+    warn <<~MSG
+      ---------------------------------------------------------------------------
+      WARNING: could not set the VirtualBox machine folder to:
+        #{MACHINE_FOLDER}
+      The VM disk may be created in the default folder (usually your home) and
+      fill your quota. Set it manually with:
+        VBoxManage setproperty machinefolder "#{MACHINE_FOLDER}"
+      ---------------------------------------------------------------------------
+    MSG
+  end
+else
+  warn "WARNING: VBoxManage was not found in PATH. Install VirtualBox or use the libvirt Vagrantfile."
+end
+
+unless ENV.fetch("VAGRANT_HOME", "").start_with?(VM_ROOT)
+  warn <<~MSG
+    ---------------------------------------------------------------------------
+    WARNING: VAGRANT_HOME is not inside #{VM_ROOT}.
+    The Ubuntu box (~800 MB) and its extracted files will be written to the
+    current VAGRANT_HOME (usually ~/.vagrant.d) and may fill your quota.
+    Use the Makefile (`make vm-up`) or export:
+      VAGRANT_HOME=#{VAGRANT_HOME}
+      VAGRANT_DOTFILE_PATH=#{File.join(VM_ROOT, ".vagrant")}
+    ---------------------------------------------------------------------------
+  MSG
+end
+
+# -----------------------------------------------------------------------------
+# Vagrant configuration
+# -----------------------------------------------------------------------------
+Vagrant.configure("2") do |config|
+  config.vm.box = BOX
+  config.vm.box_version = BOX_VERSION unless BOX_VERSION.empty?
+  config.vm.box_check_update = false
+
+  # This file is for VirtualBox on an AMD64 host. The bento box is multi-arch;
+  # pin amd64 so Vagrant never downloads an ARM64 guest by mistake.
+  if Gem::Version.new(Vagrant::VERSION) >= Gem::Version.new("2.4.0")
+    config.vm.box_architecture = "amd64"
+  end
+
+  config.vm.hostname = "inception"
+  config.vm.boot_timeout = 600
+
+  # Host-only network: reachable from the host without sudo.
+  # If the host cannot create host-only interfaces, use INCEPTION_HOST_ONLY=0
+  # and reach the guest through the forwarded port below.
+  if HOST_ONLY
+    config.vm.network "private_network", ip: VM_IP
+  end
+
+  # NAT port forwarding as a fallback (no /etc/hosts entry required).
+  config.vm.network "forwarded_port",
+    guest: 443,
+    host: HTTPS_PORT,
+    host_ip: "127.0.0.1",
+    auto_correct: true
+
+  # Primary disk size. VirtualBox disks are sparse, so this is a maximum, not
+  # an upfront allocation. Vagrant resizes the box's disk before first boot;
+  # the provisioner then grows the partition/filesystem.
+  if Gem::Version.new(Vagrant::VERSION) >= Gem::Version.new("2.3.0")
+    config.vm.disk :disk, size: "#{DISK_GB}GB", primary: true
+  end
+
+  # rsync avoids VirtualBox shared-folder permission issues. secrets/ and
+  # srcs/.env are intentionally included: the project needs them inside.
+  config.vm.synced_folder ".", "/vagrant",
+    type: "rsync",
+    rsync__auto: true,
+    rsync__exclude: [
+      ".git/",
+      ".vagrant/",
+      "node_modules/",
+      "dist/",
+      "build/",
+      "coverage/",
+      "data/",
+      "*.log"
+    ]
+
+  config.vm.provider :virtualbox do |vb|
+    vb.name = "inception_ubuntu"
+    vb.memory = MEMORY
+    vb.cpus = CPUS
+    vb.gui = false
+
+    vb.customize ["modifyvm", :id, "--audio", "none"]
+    vb.customize ["modifyvm", :id, "--vram", "16"]
+    vb.customize ["modifyvm", :id, "--nictype1", "virtio"]
+    vb.customize ["modifyvm", :id, "--nictype2", "virtio"]
+  end
+
+  # ---------------------------------------------------------------------------
+  # Provisioning: Docker Engine + Compose plugin (Ubuntu guest)
+  # ---------------------------------------------------------------------------
+  config.vm.provision "shell",
+    name: "docker",
+    env: {
+      "INCEPTION_LOGIN"  => LOGIN,
+      "INCEPTION_DOMAIN" => DOMAIN,
+      "INCEPTION_VM_IP"  => VM_IP
+    },
+    inline: <<-'SHELL'
+      set -eu
+      export DEBIAN_FRONTEND=noninteractive
+      export NEEDRESTART_MODE=a
+
+      # -----------------------------------------------------------------------
+      # Base tools (rsync is needed by Vagrant's rsync synced folder)
+      # -----------------------------------------------------------------------
+      apt-get update -y
+      apt-get install -y --no-install-recommends \
+        ca-certificates curl gnupg \
+        make git rsync nmap openssl \
+        cloud-guest-utils util-linux e2fsprogs lvm2
+
+      # -----------------------------------------------------------------------
+      # Grow the root partition/filesystem after the Vagrant disk resize.
+      # Handles both a plain partition root and an LVM root (bento Ubuntu uses
+      # /dev/mapper/ubuntu--vg-ubuntu--lv). Best effort: failures are ignored
+      # on boxes that already use the whole disk.
+      # -----------------------------------------------------------------------
+      ROOT_SRC="$(findmnt -n -o SOURCE / || true)"
+      if [ -n "${ROOT_SRC}" ] && command -v growpart >/dev/null 2>&1; then
+        if printf '%s' "${ROOT_SRC}" | grep -qE '^/dev/(mapper|.*-vg)/'; then
+          # LVM: partition -> PV -> LV -> filesystem.
+          PV="$(pvs --noheadings -o pv_name "${ROOT_SRC}" 2>/dev/null | head -n1 | tr -d ' ' || true)"
+          if [ -n "${PV}" ]; then
+            ROOT_DISK="$(lsblk -no PKNAME "${PV}" 2>/dev/null | head -n1 || true)"
+            ROOT_NUM="$(cat "/sys/class/block/$(basename "${PV}")/partition" 2>/dev/null || true)"
+            if [ -n "${ROOT_DISK}" ] && [ -n "${ROOT_NUM}" ]; then
+              growpart "/dev/${ROOT_DISK}" "${ROOT_NUM}" || true
+            fi
+            pvresize "${PV}" || true
+            lvextend -l +100%FREE "${ROOT_SRC}" || true
+            resize2fs "${ROOT_SRC}" || true
+          fi
+        else
+          ROOT_DISK="$(lsblk -no PKNAME "${ROOT_SRC}" 2>/dev/null | head -n1 || true)"
+          ROOT_NUM="$(printf '%s' "${ROOT_SRC}" | sed -n 's/.*[^0-9]\([0-9][0-9]*\)$/\1/p')"
+          if [ -n "${ROOT_DISK}" ] && [ -n "${ROOT_NUM}" ]; then
+            growpart "/dev/${ROOT_DISK}" "${ROOT_NUM}" || true
+            resize2fs "${ROOT_SRC}" || true
+          fi
+        fi
+      fi
+
+      # -----------------------------------------------------------------------
+      # Docker official repository for Ubuntu
+      # -----------------------------------------------------------------------
+      install -m 0755 -d /etc/apt/keyrings
+      curl -fsSL https://download.docker.com/linux/ubuntu/gpg \
+        -o /etc/apt/keyrings/docker.asc
+      chmod a+r /etc/apt/keyrings/docker.asc
+
+      . /etc/os-release
+      CODENAME="${VERSION_CODENAME:-jammy}"
+      echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${CODENAME} stable" \
+        > /etc/apt/sources.list.d/docker.list
+
+      apt-get update -y
+      apt-get install -y --no-install-recommends \
+        docker-ce docker-ce-cli containerd.io \
+        docker-buildx-plugin docker-compose-plugin
+
+      systemctl enable --now docker
+
+      # Convenience symlinks for commands that expect hyphenated names.
+      ln -sf /usr/libexec/docker/cli-plugins/docker-compose /usr/local/bin/docker-compose || true
+      ln -sf /usr/libexec/docker/cli-plugins/docker-buildx /usr/local/bin/docker-buildx || true
+
+      # Docker without sudo for the vagrant user (new SSH sessions).
+      usermod -aG docker vagrant
+
+      # -----------------------------------------------------------------------
+      # Project data directories: /home/<login>/data/{mariadb,wordpress}
+      # They live on the VM's sgoinfre-backed disk.
+      # -----------------------------------------------------------------------
+      mkdir -p "/home/${INCEPTION_LOGIN}/data/mariadb" \
+               "/home/${INCEPTION_LOGIN}/data/wordpress"
+      chown -R vagrant:vagrant "/home/${INCEPTION_LOGIN}"
+      chmod 755 "/home/${INCEPTION_LOGIN}"
+
+      # Make the domain resolve inside the guest. The host needs its own entry
+      # (that usually requires root, hence the IP/port workarounds above).
+      if ! grep -qE "[[:space:]]${INCEPTION_DOMAIN}([[:space:]]|$)" /etc/hosts; then
+        printf '%s %s\n' "${INCEPTION_VM_IP}" "${INCEPTION_DOMAIN}" >> /etc/hosts
+      fi
+
+      echo "---------------------------------------------------------------"
+      echo "Inception VM provisioned (Ubuntu + VirtualBox)"
+      echo "  Docker : $(docker --version)"
+      echo "  Compose: $(docker compose version)"
+      echo "  Data   : /home/${INCEPTION_LOGIN}/data"
+      echo "  Hosts  : ${INCEPTION_VM_IP} ${INCEPTION_DOMAIN} (inside the VM)"
+      echo "---------------------------------------------------------------"
+    SHELL
+
+  # ---------------------------------------------------------------------------
+  # Post-up instructions
+  # ---------------------------------------------------------------------------
+  config.vm.post_up_message = <<~MSG
+    ===========================================================================
+    Inception VM is ready (VirtualBox, no sudo).
+
+    SSH:      make ssh            (or: vagrant ssh)
+    Project:  cd /vagrant
+    Build:    make
+    Data:     /home/#{LOGIN}/data/{mariadb,wordpress}
+    URL:      https://#{DOMAIN}
+              https://#{VM_IP}
+              https://127.0.0.1:#{HTTPS_PORT}
+
+    VM storage (outside your quota):
+      #{VM_ROOT}
+
+    If you can use root on the host, add to the HOST /etc/hosts:
+      #{VM_IP} #{DOMAIN}
+    Otherwise open https://#{VM_IP} and accept the certificate warning, or use
+    a Chromium-based browser with:
+      chromium --host-resolver-rules="MAP #{DOMAIN} #{VM_IP}"
+
+    Make sure srcs/.env uses:
+      DOMAIN_NAME=#{DOMAIN}
+
+    Box: #{BOX} (#{BOX_VERSION}), #{CPUS} vCPU, #{MEMORY} MB RAM, #{DISK_GB} GB disk
+    ===========================================================================
+  MSG
+end

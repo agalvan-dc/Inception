@@ -8,6 +8,11 @@ to work on:
 
 using **KVM + libvirt** as the provider (not VirtualBox).
 
+> **No sudo or small home quota?** Use [`Vagrantfile.ubuntu`](15-vagrant-virtualbox.md)
+> instead: Ubuntu guest on VirtualBox, no root on the host, with the box and disk stored
+> under `/sgoinfre`. The Makefile targets `vm-up`, `ssh`, and `deploy` use it. This file
+> stays the libvirt option for native AMD64/ARM64 hosts.
+
 ---
 
 ## Important: VM specifications
