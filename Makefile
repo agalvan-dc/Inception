@@ -57,6 +57,8 @@ INCEPTION_LOGIN  ?= agalvan-
 INCEPTION_DOMAIN ?= $(INCEPTION_LOGIN).42.fr
 VM_IP            ?= 192.168.56.10
 HOST_ONLY        ?= 1
+REPO_URL         ?= https://github.com/agalvan-dc/Inception.git
+VM_REPO_DIR      ?= /home/$(INCEPTION_LOGIN)/inception
 VM_MEMORY        ?= 4096
 VM_CPUS          ?= 2
 VM_DISK_GB       ?= 64
@@ -117,7 +119,10 @@ help:
 	@echo "  make vm-up          Create/boot the VM and provision Docker"
 	@echo "  make ssh            Connect to the VM (alias: make vm-ssh)"
 	@echo "  make deploy         vm-up, then run 'make all' inside /vagrant"
-	@echo "  make vm-sync        Re-sync the project to /vagrant (rsync)"
+	@echo "  make vm-clone       Copy the whole Git repo (incl. .git) into the VM"
+	@echo "  make vm-clone-remote  Fresh git clone from GitHub into the VM (clean tree)"
+	@echo "  make vm-pull        Update the cloned repo (git pull)"
+	@echo "  make vm-sync        One-way copy of current files to /vagrant (rsync)"
 	@echo "  make vm-status      VM status"
 	@echo "  make vm-reload      Reload + re-provision (after changing VM variables)"
 	@echo "  make vm-provision   Re-run the provisioner"
@@ -255,7 +260,7 @@ secrets:
 # =============================================================================
 # VM targets (host side, VirtualBox, no sudo)
 # =============================================================================
-.PHONY: vm-prepare vm-up vm-ssh ssh vm-deploy deploy vm-sync vm-status vm-reload \
+.PHONY: vm-prepare vm-up vm-ssh ssh vm-deploy deploy vm-clone vm-clone-remote vm-pull vm-sync vm-status vm-reload \
         vm-provision vm-halt vm-suspend vm-resume vm-destroy vm-reset \
         vm-exec vm-info vm-data hosts
 
@@ -277,8 +282,38 @@ vm-ssh ssh:
 deploy vm-deploy: vm-up
 	$(VAGRANT) ssh -c 'cd /vagrant && make all'
 
-# The rsync synced folder is one-way (host -> guest). Edit files on the host
-# and sync them; changes made only inside /vagrant are not copied back.
+# Copy the ENTIRE local repo into the VM (including .git and uncommitted work).
+# This is what you normally want: the VM gets exactly the tree you are editing,
+# with Git history, so you can `git status`/`commit` inside the VM too.
+vm-clone: vm-up
+	@echo "$(GREEN)Copying the repo to $(VM_REPO_DIR) inside the VM$(RESET)"
+	$(VAGRANT) ssh -c 'mkdir -p "$(VM_REPO_DIR)"'
+	@tar -cf - . | $(VAGRANT) ssh -c 'tar -xf - -C "$(VM_REPO_DIR)"'
+	$(VAGRANT) ssh -c 'cd "$(VM_REPO_DIR)" && git status --short && git log -1 --oneline'
+
+# Fresh clone from the remote (history + committed files only; uncommitted
+# changes on the host are NOT included). Use only when you want a clean tree.
+vm-clone-remote: vm-up
+	@$(VAGRANT) ssh -c 'set -eu; \
+		if [ -d "$(VM_REPO_DIR)/.git" ]; then \
+			echo "$(VM_REPO_DIR) is already a Git repo; use make vm-pull to update it"; \
+		elif [ -e "$(VM_REPO_DIR)" ]; then \
+			echo "$(VM_REPO_DIR) exists but is not a Git repo; choose another VM_REPO_DIR"; exit 1; \
+		else \
+			git clone "$(REPO_URL)" "$(VM_REPO_DIR)"; \
+		fi'
+
+vm-pull:
+	@$(VAGRANT) ssh -c 'set -eu; \
+		if [ -d "$(VM_REPO_DIR)/.git" ]; then \
+			git -C "$(VM_REPO_DIR)" pull --ff-only; \
+		else \
+			echo "$(VM_REPO_DIR) is not a Git repo; run make vm-clone first"; exit 1; \
+		fi'
+
+# The rsync synced folder is one-way (host -> guest). It copies the CURRENT
+# host working tree to /vagrant (without .git) and does NOT bring changes back.
+# Use vm-clone/vm-pull if you want a real repository inside the VM.
 vm-sync:
 	$(VAGRANT) rsync
 

@@ -113,6 +113,27 @@ make            # build + start the stack
 > copy them to `/vagrant`. Files created only inside the guest are not copied back.
 > `make setup` therefore runs on the **host**, not inside the VM.
 
+### Working with the full Git repo inside the VM
+
+If you want a **real repository** inside the VM (with `.git`, history, and your current
+uncommitted changes), use `vm-clone` instead of the one-way rsync folder:
+
+```bash
+make vm-clone     # copies the whole host repo to /home/<login>/inception inside the VM
+make ssh
+cd /home/agalvan-/inception
+git status
+```
+
+`vm-clone` is a copy of your **current working tree**, so it includes uncommitted edits
+(and `.env`/secrets if present). `vm-clone-remote` does a fresh `git clone` from GitHub
+instead: clean committed tree, no local edits. `make vm-pull` updates the cloned repo
+with `git pull --ff-only`. Override the default location with
+`make vm-clone VM_REPO_DIR=/home/agalvan-/otro`.
+
+You can run all project targets (`make`, `make logs`, etc.) from that cloned directory;
+Docker Compose paths are relative to the repo root, so they work there too.
+
 ### Verify
 
 ```bash
@@ -211,7 +232,10 @@ After editing on the host, run `make vm-sync` or `make deploy`.
 | `make vm-up` | Create/boot and provision the VM |
 | `make ssh` / `make vm-ssh` | SSH into the VM |
 | `make deploy` | `vm-up`, then `make all` inside `/vagrant` |
-| `make vm-sync` | Re-sync the project to `/vagrant` (host → guest) |
+| `make vm-clone` | Copy the whole local repo (incl. `.git`) to `/home/<login>/inception` |
+| `make vm-clone-remote` | Fresh `git clone` from GitHub into the VM |
+| `make vm-pull` | `git pull --ff-only` in the cloned repo |
+| `make vm-sync` | One-way copy of current files to `/vagrant` (no `.git`, host → guest) |
 | `make vm-status` | Vagrant status |
 | `make vm-reload` | Reload + re-provision |
 | `make vm-provision` | Run the provisioner again |
