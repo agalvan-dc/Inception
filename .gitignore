@@ -1,6 +1,6 @@
 .vagrant/
 .env
-#secrets/
+secrets/
 *.box
 .git
 .DS_Store

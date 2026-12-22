@@ -27,25 +27,30 @@ services:
   #     - mariadb
   #   env_file:
   #     - .env
+  #   secrets:
+  #     - db_password
   #   volumes:
   #     - wordpress_data:/var/www/html
   #   networks:
   #     - inception
   #   restart: unless-stopped
 
-  # mariadb:
-  #   build:
-  #     context: ./requirements/mariadb
-  #     dockerfile: Dockerfile
-  #   container_name: mariadb
-  #   image: mariadb
-  #   env_file:
-  #     - .env
-  #   volumes:
-  #     - mariadb_data:/var/lib/mysql
-  #   networks:
-  #     - inception
-  #   restart: unless-stopped
+  mariadb:
+    build:
+      context: ./requirements/mariadb
+      dockerfile: Dockerfile
+    container_name: mariadb
+    image: mariadb
+    env_file:
+      - .env
+    secrets:
+      - db_password
+      - db_root_password
+    volumes:
+      - mariadb_data:/var/lib/mysql
+    networks:
+      - inception
+    restart: unless-stopped
 
 networks:
   inception:
@@ -68,3 +73,9 @@ volumes:
       type: none
       o: bind
       device: /home/agalvan-/data/mariadb
+
+secrets:
+  db_password:
+    file: ../secrets/db_password.txt
+  db_root_password:
+    file: ../secrets/db_root_password.txt
